@@ -278,8 +278,10 @@ public class AIAuditor implements BurpExtension, ContextMenuItemsProvider, ScanC
 				"TENTATIVE: At least 50 percent confident with indicators warranting further investigation\n\n",
 					 
 					 
-				// Template 3
-				"Format findings as JSON with the following structure:\n" +
+					// Template 3
+					"IMPORTANT:\n" +
+					"Only return JSON with findings, no prose, no markdown fences. If you cannot find any issue, return {\"findings\":[]} and nothing else.\n" +
+					"Format findings exactly as:\n" +
 					"{\n" +
 					"  \"findings\": [{\n" +
 					"    \"vulnerability\": \"Clear, specific, concise title of issue\",\n" +
@@ -287,14 +289,17 @@ public class AIAuditor implements BurpExtension, ContextMenuItemsProvider, ScanC
 					"    \"explanation\": \"Detailed technical explanation with evidence from the request/response\",\n" +
 					"    \"exploitation\": \"Specific steps to reproduce/exploit\",\n" +
 					"    \"validation_steps\": \"Steps to validate the finding\",\n" +
+					"    \"issue_background\": \"Short context: why this issue matters in this app/API\",\n" +
+					"    \"remediation_detail\": \"Actionable remediation steps that an engineer can follow\",\n" +
+					"    \"remediation_background\": \"Rationale behind the remediation and alternatives\",\n" +
 					"    \"severity\": \"HIGH|MEDIUM|LOW|INFORMATION\",\n" +
 					"    \"confidence\": \"CERTAIN|FIRM|TENTATIVE\"\n" +
 					"  }]\n" +
-					"}\n",
+					"}\n" +
+					"\nIf no findings are present, respond with {\"findings\":[]}.\n",
 					
-					
-				// Template 4
-				"IMPORTANT:\n" +
+					// Template 4
+					"IMPORTANT:\n" +
 				"- Only report findings with clear evidence in the request/response\n" +
 				"- Issues below 50 percent confidence should not be reported unless severity is HIGH\n" +
 				"- Include specific paths, parameters, or patterns that indicate the vulnerability\n" +
@@ -1900,8 +1905,8 @@ private void processAIFindings(JSONObject aiResponse, HttpRequestResponse reques
 				continue;                 // <-- do NOT attempt to build an issue
 			}
 			// ------------------------------------------------------------------
-			
-			
+            Map<String, String> normalizedKeys = buildNormalizedKeyCache(finding);
+
             // Skip duplicate vulns
 
 			if (requestResponse == null) {
@@ -1910,19 +1915,42 @@ private void processAIFindings(JSONObject aiResponse, HttpRequestResponse reques
 			    continue;
 			}
 			
-            String hash = generateVulnerabilityHash(finding, requestResponse);
+            String hash = generateVulnerabilityHash(finding, requestResponse, normalizedKeys);
             if (processedVulnerabilities.contains(hash)) {
                 continue;
             }
             processedVulnerabilities.add(hash);
 
             // Parse severity and confidence
-            AuditIssueSeverity severity = parseSeverity(finding.getString("severity"));
-            AuditIssueConfidence confidence = parseConfidence(finding.getString("confidence"));
+            String severityText = getFindingValue(finding, normalizedKeys, "severity");
+            AuditIssueSeverity severity = parseSeverity(severityText.isEmpty() ? "INFORMATION" : severityText);
+
+            String confidenceText = getFindingValue(finding, normalizedKeys, "confidence");
+            AuditIssueConfidence confidence = parseConfidence(confidenceText.isEmpty() ? "TENTATIVE" : confidenceText);
+
+            String issueNameRaw = getFindingValue(finding, normalizedKeys, "vulnerability", "note", "title", "issue", "name");
+            String issueName = issueNameRaw.isEmpty() ? "Unknown Vulnerability" : issueNameRaw;
+
+            String issueSummary = getFindingValue(finding, normalizedKeys, "summary", "note", "overview");
+            if (issueSummary.isEmpty()) {
+                issueSummary = issueName;
+            }
+
+            String location = getFindingValue(finding, normalizedKeys, "location", "endpoint", "path", "url");
+            String detailedExplanation = getFindingValue(finding, normalizedKeys, "detailed_explanation", "detailed explanation", "explanation", "detail", "description");
+            String exploitation = getFindingValue(finding, normalizedKeys, "exploitation", "attack_scenario", "attack scenario");
+            String validationSteps = getFindingValue(finding, normalizedKeys, "validation_steps", "validation steps", "reproduction", "steps_to_reproduce", "steps to reproduce");
+            String issueBackground = getFindingValue(finding, normalizedKeys, "issue_background", "issue background");
+            String remediationBackground = getFindingValue(finding, normalizedKeys, "remediation_background", "remediation background");
+            String remediationDetail = getFindingValue(finding, normalizedKeys, "remediation_detail", "remediation detail", "remediation", "remediation guidance", "recommendation", "fix");
+
+            String remediationContentForDetail = !remediationDetail.isEmpty()
+                    ? remediationDetail
+                    : remediationBackground;
 
 			// Build AIAuditIssue
 			if (requestResponse == null) {
-				log("Skipping finding '" + finding.optString("vulnerability", "Unknown")
+				log("Skipping finding '" + issueName
 					+ "' because requestResponse is null.", LogCategory.GENERAL);
 				continue;
 			}
@@ -1930,21 +1958,28 @@ private void processAIFindings(JSONObject aiResponse, HttpRequestResponse reques
             // Build issue details
             StringBuilder issueDetail = new StringBuilder();
             issueDetail.append("__Issue identified by AI Auditor__\n\n");
-            issueDetail.append("**Location:** ").append(finding.optString("location", "Unknown")).append("\n\n");
-            issueDetail.append("**Detailed Explanation:**\n").append(finding.optString("explanation", "No explanation provided")).append("\n\n");
+            appendMarkdownSection(issueDetail, "**Summary:**", issueSummary, true);
+            appendMarkdownSection(issueDetail, "**Location:**", location, true);
+            appendMarkdownSection(issueDetail, "**Issue Background:**", issueBackground, false);
+            appendMarkdownSection(issueDetail, "**Detailed Explanation:**", detailedExplanation, false);
+            appendMarkdownSection(issueDetail, "**Exploitation Details:**", exploitation, false);
+            appendMarkdownSection(issueDetail, "**Validation Steps:**", validationSteps, false);
+            appendMarkdownSection(issueDetail, "**Remediation Guidance:**", remediationContentForDetail, false);
             issueDetail.append("**Confidence Level:** ").append(confidence.name()).append("\n");
             issueDetail.append("**Severity Level:** ").append(severity.name());
 
-
-            // Build AIAuditIssue
+			// Build AIAuditIssue
 			AIAuditIssue issue = new AIAuditIssue.Builder()
-					.name("AI Audit: " + finding.optString("vulnerability", "Unknown Vulnerability"))
+					.name("AI Audit: " + issueName)
 					.detail(issueDetail.toString())
 					.endpoint(requestResponse.request().url().toString())
 					.severity(severity)
 					.confidence(confidence)
 					.requestResponses(Collections.singletonList(requestResponse))
 					.modelUsed(finalModelName != null ? finalModelName : "unknown model")
+					.issueBackground(issueBackground)
+					.remediationBackground(remediationBackground)
+					.remediationDetail(remediationDetail)
 					.build();
 
 			// Debug: Log constructed AIAuditIssue for troubleshooting
@@ -2060,6 +2095,74 @@ public static String cleanLLMResponse(String rawResponse, boolean removeNewlines
 }
 
 
+private Map<String, String> buildNormalizedKeyCache(JSONObject finding) {
+    Map<String, String> normalized = new HashMap<>();
+    if (finding == null) {
+        return normalized;
+    }
+
+    for (String key : finding.keySet()) {
+        String normalizedKey = normalizeKey(key);
+        if (!normalizedKey.isEmpty()) {
+            normalized.put(normalizedKey, key);
+        }
+    }
+
+    return normalized;
+}
+
+private String getFindingValue(JSONObject finding, Map<String, String> normalizedKeyMap, String... preferredKeys) {
+    if (finding == null || normalizedKeyMap == null) {
+        return "";
+    }
+
+    for (String preferred : preferredKeys) {
+        String normalizedPreferred = normalizeKey(preferred);
+        if (normalizedPreferred.isEmpty()) {
+            continue;
+        }
+
+        String actualKey = normalizedKeyMap.get(normalizedPreferred);
+        if (actualKey != null) {
+            String value = SafeUtils.safeGetString(finding, actualKey);
+            if (!value.isEmpty()) {
+                return value.trim();
+            }
+        }
+    }
+
+    return "";
+}
+
+private String normalizeKey(String key) {
+    if (key == null) {
+        return "";
+    }
+    return key.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+}
+
+private void appendMarkdownSection(StringBuilder target, String heading, String content, boolean inline) {
+    if (target == null || heading == null) {
+        return;
+    }
+
+    if (content == null) {
+        return;
+    }
+
+    String trimmed = content.trim();
+    if (trimmed.isEmpty()) {
+        return;
+    }
+
+    if (inline) {
+        target.append(heading).append(" ").append(trimmed).append("\n\n");
+    } else {
+        target.append(heading).append("\n").append(trimmed).append("\n\n");
+    }
+}
+
+
 private String formatFindingDetails(JSONObject finding) {
     if (finding == null) return "";
 
@@ -2114,25 +2217,20 @@ private String escapeHtml(String text) {
               .replace("\n", "<br/>");
 }
 
-private String generateVulnerabilityHash(JSONObject finding, HttpRequestResponse reqRes) {
-    // Collect the three pieces we want to hash
-    String vulnerability = SafeUtils.safeGetString(finding, "vulnerability");
-    String location      = SafeUtils.safeGetString(finding, "location");
+private String generateVulnerabilityHash(JSONObject finding, HttpRequestResponse reqRes, Map<String, String> normalizedKeys) {
+    Map<String, String> keys = normalizedKeys != null ? normalizedKeys : buildNormalizedKeyCache(finding);
+
+    String vulnerability = getFindingValue(finding, keys, "vulnerability", "note", "title", "issue", "name");
+    String location      = getFindingValue(finding, keys, "location", "endpoint", "path", "url");
     String url           = (reqRes != null && reqRes.request() != null)
                            ? reqRes.request().url()
-                           : null;
+                           : "";
 
-    // Turn any null into an empty string so nothing ever throws
-    vulnerability = vulnerability == null ? "" : vulnerability;
-    location      = location      == null ? "" : location;
-    url           = url           == null ? "" : url;
-
-    /*
-     * Objects.hash(Object…) never dereferences its arguments,
-     * so even if every field is missing we still get a perfectly
-     * valid, repeatable integer that we return as a String.
-     */
-    int safeHash = Objects.hash(vulnerability, location, url);
+    int safeHash = Objects.hash(
+        vulnerability == null ? "" : vulnerability,
+        location == null ? "" : location,
+        url == null ? "" : url
+    );
     return Integer.toString(safeHash);
 }
 

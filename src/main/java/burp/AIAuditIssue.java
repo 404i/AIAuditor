@@ -33,9 +33,12 @@
      private final String endpoint;
      private final AuditIssueSeverity severity;
      private final AuditIssueConfidence confidence;
-     private final List<HttpRequestResponse> requestResponses;
-     private final HttpService httpService;
-     private final String modelUsed;
+    private final List<HttpRequestResponse> requestResponses;
+    private final HttpService httpService;
+    private final String modelUsed;
+    private final String issueBackground;
+    private final String remediationBackground;
+    private final String remediationDetail;
  
 
 
@@ -65,8 +68,11 @@
 			this.httpService      = builder.requestResponses.get(0).httpService();
 		}
 
-		this.modelUsed = builder.modelUsed;
-     }
+        this.modelUsed = builder.modelUsed;
+        this.issueBackground = builder.issueBackground;
+        this.remediationBackground = builder.remediationBackground;
+        this.remediationDetail = builder.remediationDetail;
+    }
  
  
 	/** Converts a limited Markdown subset (bold, italic, newlines) to HTML. */
@@ -89,19 +95,21 @@
 	}
 
 	private String formatDetail(String markdownDetail, String modelUsed) {
-		StringBuilder out = new StringBuilder(markdownDetail.length() + 256);
+		String safeDetail = markdownDetail == null ? "" : markdownDetail;
+		String displayModel = modelUsed == null || modelUsed.isEmpty() ? "Unknown model" : modelUsed;
+		StringBuilder out = new StringBuilder(safeDetail.length() + 256);
 
 		out.append("<div style='font-family: Arial, sans-serif;'>")
 		   .append("<p><b>Scanned with:</b> ")
-		   .append(modelUsed)
+		   .append(displayModel)
 		   .append("</p>");
 
 		// Convert limited Markdown to HTML
 		out.append("<p>")
-		   .append(mdToHtmlLite(markdownDetail).trim());
+		   .append(mdToHtmlLite(safeDetail).trim());
 
 		// Ensure closing tags
-		if (!markdownDetail.endsWith("\n\n")) {
+		if (!safeDetail.endsWith("\n\n")) {
 			out.append("</p>");
 		}
 		out.append("</div>");
@@ -112,13 +120,21 @@
  
      @Override
      public AuditIssueDefinition definition() {
-         return AuditIssueDefinition.auditIssueDefinition(
-             name,
-             "This issue was identified by the AI Auditor extension.",
-             "Review the AI-generated findings and validate the identified issues.",
-             severity
-         );
-     }
+        String background = (issueBackground != null && !issueBackground.isEmpty())
+                ? issueBackground
+                : "This issue was identified by the AI Auditor extension.";
+
+        String remediationBg = (remediationBackground != null && !remediationBackground.isEmpty())
+                ? remediationBackground
+                : "Review the AI-generated findings and validate the identified issues.";
+
+        return AuditIssueDefinition.auditIssueDefinition(
+            name,
+            background,
+            remediationBg,
+            severity
+        );
+    }
  
      @Override
      public String name() {
@@ -130,10 +146,18 @@
          return detail;
      }
  
-     @Override
-     public String remediation() {
-         return "Review the AI-generated findings and validate the identified issues.";
-     }
+    @Override
+    public String remediation() {
+        if (remediationDetail != null && !remediationDetail.isEmpty()) {
+            return remediationDetail;
+        }
+
+        if (remediationBackground != null && !remediationBackground.isEmpty()) {
+            return remediationBackground;
+        }
+
+        return "Review the AI-generated findings and validate the identified issues.";
+    }
  
      @Override
      public AuditIssueSeverity severity() {
@@ -171,18 +195,21 @@
          private String endpoint;
          private AuditIssueSeverity severity;
          private AuditIssueConfidence confidence;
-         private List<HttpRequestResponse> requestResponses;
-         private String modelUsed;
+        private List<HttpRequestResponse> requestResponses;
+        private String modelUsed;
+        private String issueBackground;
+        private String remediationBackground;
+        private String remediationDetail;
  
          public Builder name(String name) {
              this.name = name;
              return this;
          }
  
-         public Builder detail(String detail) {
-             this.detail = detail;
-             return this;
-         }
+        public Builder detail(String detail) {
+            this.detail = detail;
+            return this;
+        }
  
          public Builder endpoint(String endpoint) {
              this.endpoint = endpoint;
@@ -204,13 +231,28 @@
              return this;
          }
  
-         public Builder modelUsed(String modelUsed) {
-             this.modelUsed = modelUsed;
-             return this;
-         }
- 
-         public AIAuditIssue build() {
-             return new AIAuditIssue(this);
-         }
-     }
- }
+        public Builder modelUsed(String modelUsed) {
+            this.modelUsed = modelUsed;
+            return this;
+        }
+
+        public Builder issueBackground(String issueBackground) {
+            this.issueBackground = issueBackground;
+            return this;
+        }
+
+        public Builder remediationBackground(String remediationBackground) {
+            this.remediationBackground = remediationBackground;
+            return this;
+        }
+
+        public Builder remediationDetail(String remediationDetail) {
+            this.remediationDetail = remediationDetail;
+            return this;
+        }
+
+        public AIAuditIssue build() {
+            return new AIAuditIssue(this);
+        }
+    }
+}
